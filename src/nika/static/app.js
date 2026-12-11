@@ -5,6 +5,7 @@ import {
   bindNavEvents,
 } from './bindings.js';
 import { ComposerController } from './composer.js';
+import { ContextHudController } from './context_hud.js';
 import {
   bindGlobalUi,
   byId,
@@ -84,6 +85,15 @@ class NikaApp {
         this.nav.syncTitlebar();
       },
       onRunning: (running, label) => this.nav.syncRunningUi(running, label),
+      onWaitingFirstToken: (spec, sec) => {
+        this.nav.syncRunningUi(
+          true,
+          spec + ' · 等待首字 ' + sec.toFixed(1) + 's…',
+        );
+      },
+      onContext: (sid, ctx, opts) => {
+        this.ctxHud?.applyLive(sid, ctx, opts);
+      },
       onApproval: (approval) => showApprovalUi(doc, approval),
       onRetry: () => this.actions.runControl({ action: 'retry' }, '重试'),
       onFork: (taskId) => this.nav.forkThread(this.nav.curThread, taskId),
@@ -177,8 +187,17 @@ class NikaApp {
           this.feed.scroller.scrollToBottom();
         }
         prevSession = nextSession;
+        this.syncContextHud();
       },
-      onSession: () => this.feed.applyFilter(),
+      onSession: () => {
+        this.feed.applyFilter();
+        this.syncContextHud();
+      },
+    });
+    this.ctxHud = new ContextHudController(doc, this.win, {
+      api: this.api,
+      notify: (msg, sid) => this.feed.appendSystem(msg, sid),
+      isReplaying: () => this.feed.replaying,
     });
     this.paletteActions = createPaletteActions(this);
     this.palette = new CommandPalette(
@@ -250,6 +269,9 @@ class NikaApp {
       onHistory: (data) => this.queueBar?.applyHistory(data),
       onEvent: (ev) => this.queueBar?.onEvent(ev),
       onThreadWillOpen: (tk) => this.findBar?.onThreadChange(tk),
+      onThreadOpen: (tk) => {
+        this.ctxHud?.reset(tk);
+      },
     });
     this.findBar = new FindBar(
       this.doc,
@@ -302,6 +324,7 @@ class NikaApp {
       focusWorkspace: () => this.focusWorkspace(),
       archiveCurrent: () => this.actions.archiveCurrent(),
       stopCurrent: () => byId(this.doc, IDS.stopBtn).click(),
+      compactContext: () => this.compactContext(),
       showHelp: () => this.showHelp(),
     });
     this.imSettings = new ImSettingsController(this.doc, {}, {
@@ -342,8 +365,24 @@ class NikaApp {
           this.palette._modelCache = [];
         }
         void this.syncModelChip();
+        this.ctxHud?.scheduleRefresh(0);
       },
     });
+  }
+
+  syncContextHud() {
+    if (!this.ctxHud || !this.nav) {
+      return;
+    }
+    this.ctxHud.setTarget(
+      this.nav.curThread,
+      this.agentBar.focus,
+      this.agentBar.activeSessionId(),
+    );
+  }
+
+  compactContext() {
+    return this.ctxHud?.compact();
   }
 
   isMobile() {
@@ -783,6 +822,8 @@ class NikaApp {
     } else if (target?.snippet) {
       this.wsDrawer.openSnippet(target.snippet);
     }
+  }
+
   canOpenFind() {
     const doc = this.doc;
     if (this.palette.isOpen() || this.dashboard.isOpen()) {
@@ -877,6 +918,8 @@ class NikaApp {
   handleEscape() {
     if (this.wsDrawer?.isRollbackOpen()) {
       this.wsDrawer.closeOverlay();
+    } else if (this.ctxHud?.popoverOpen) {
+      this.ctxHud.closePopover();
     } else if (this.palette.isOpen()) {
       this.palette.backOrClose();
       this.syncInert();

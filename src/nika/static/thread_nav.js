@@ -731,6 +731,7 @@ export class ThreadNavigator {
     if (agentBar) {
       agentBar.reset(tk);
     }
+    this.deps.onThreadOpen?.(tk);
     this.syncTitlebar();
     composer.activateThread(tk);
     this.pruneAbandonedGroupThread(prevTk, tk);

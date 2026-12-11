@@ -81,6 +81,16 @@ export class FeedView {
       attachment: (ev) => this.onAttachment(ev),
       state_sync: (ev) => this.onStateSync(ev),
     };
+    this.doc.addEventListener?.('visibilitychange', () => {
+      const hidden = this.doc.visibilityState === 'hidden';
+      for (const view of this.turns.values()) {
+        if (hidden) {
+          view.stopWaiting();
+        } else if (!view.terminal && view.steps.waitingStep()) {
+          view.startWaiting();
+        }
+      }
+    });
   }
 
   hasTurns() {
@@ -194,6 +204,11 @@ export class FeedView {
     view.onFork = (taskId) => this.hooks.onFork?.(taskId);
     view.onOpenAttachment = (att) =>
       this.hooks.codeActions?.onOpenAttachment?.(att);
+    view.onWaitingTick = (elapsed) => {
+      if (!this.replaying && this.isTurnVisible(view)) {
+        this.hooks.onWaitingFirstToken?.(view.spec || 'main', elapsed);
+      }
+    };
     if (this.replaying) {
       view.steps.deferDom = true;
     }
@@ -626,6 +641,12 @@ export class FeedView {
   }
 
   applyEvent(ev) {
+    const ctx = ev.payload?.context;
+    if (ctx && !this.replaying && this.hooks.onContext) {
+      const isSync = ev.kind === 'state_sync';
+      const sid = isSync ? ctx.session_id || ev.session_id : ev.session_id;
+      this.hooks.onContext(sid, ctx, { notify: !isSync });
+    }
     const id = ev.task_id || '';
     const key = id || SYS_TURN;
     const existing = this.turns.get(key);
@@ -688,7 +709,10 @@ export class FeedView {
   onStep(ev) {
     const view = this.ensureEventTurn(ev);
     const payload = ev.payload || {};
-    if (view.recordStep(payload)) {
+    if (Number.isFinite(payload.ttft_ms)) {
+      view.recordTtft(Number(payload.step) || 0, payload.ttft_ms);
+    }
+    if (view.recordStep(payload, { live: !this.replaying })) {
       this.markActive(ev.task_id, ev.specialist);
     }
     if (
@@ -709,6 +733,9 @@ export class FeedView {
   onDelta(ev) {
     const view = this.ensureEventTurn(ev);
     const step = Number(ev.payload?.step) || 0;
+    if (Number.isFinite(ev.payload?.ttft_ms)) {
+      view.recordTtft(step, ev.payload.ttft_ms);
+    }
     if (view.ingestDelta(ev.payload?.delta, step) !== 'stream') {
       return;
     }
@@ -728,6 +755,9 @@ export class FeedView {
 
   onFinal(ev) {
     const view = this.ensureEventTurn(ev);
+    if (Number.isFinite(ev.payload?.ttft_ms)) {
+      view.recordTurnTtft(ev.payload.ttft_ms);
+    }
     if (view.dispatchCard) {
       const reason = ev.payload?.alert_reason || '';
       const status = reason === 'blocked'
@@ -785,6 +815,9 @@ export class FeedView {
 
   onDecision(ev) {
     const p = ev.payload || {};
+    if (Number.isFinite(p.ttft_ms)) {
+      this.ensureEventTurn(ev).recordTurnTtft(p.ttft_ms);
+    }
     this.approvalSeq += 1;
     const id = p.approval_id || ev.task_id || 'default';
     const view = this.ensureEventTurn(ev);
@@ -936,7 +969,7 @@ export class FeedView {
     if (this.handleSteerSync(ev, p, id, sessionId)) {
       return;
     }
-    if (p.state !== 'switched') {
+    if (p.state !== 'switched' && !(this.replaying && p.transient)) {
       this.appendSystem(syncNoteText(p), sessionId, this.syncOwnerFor(ev, p));
     }
     this.renderInterruptedResume(p, id);
